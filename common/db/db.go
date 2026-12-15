@@ -124,6 +124,10 @@ func NewSessionProvider(opts options.ToolOptions) (*SessionProvider, error) {
 	}
 	err = client.Ping(context.Background(), nil)
 	if err != nil {
+		// The caller gets no provider to Close, so this is the only place that can release the
+		// client. A connected client that is never disconnected keeps monitoring its servers: it
+		// redials them for as long as the process lives and holds sockets once they answer again.
+		_ = client.Disconnect(context.Background())
 		return nil, fmt.Errorf(
 			"failed to connect to %s: %v",
 			util.SanitizeURI(opts.ConnectionString),
