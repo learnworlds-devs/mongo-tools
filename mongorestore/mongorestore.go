@@ -113,6 +113,8 @@ func New(opts Options) (*MongoRestore, error) {
 
 	serverVersion, err := provider.ServerVersionArray()
 	if err != nil {
+		// As in NewSessionProvider: the caller gets nothing to Close.
+		provider.Close()
 		return nil, fmt.Errorf("error getting server version: %w", err)
 	}
 
@@ -139,6 +141,7 @@ func New(opts Options) (*MongoRestore, error) {
 
 	restore.isMongos, err = restore.SessionProvider.IsMongos()
 	if err != nil {
+		restore.Close()
 		return nil, fmt.Errorf("error checking whether we are talking to mongos: %w", err)
 	}
 	if restore.isMongos {
