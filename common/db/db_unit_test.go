@@ -12,8 +12,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net"
 	"os"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mongodb/mongo-tools/common/options"
 	"github.com/stretchr/testify/assert"
@@ -374,6 +377,58 @@ func TestNewSessionProviderRedactsConnectionString(t *testing.T) {
 		t, err.Error(), "keySecretXYZ", "error must not contain a query-string secret",
 	)
 	assert.Contains(t, err.Error(), "[**REDACTED**]", "error shows a redacted connection string")
+}
+
+// TestNewSessionProviderDisconnectsAfterFailedPing checks that a failed NewSessionProvider leaves
+// no client behind. Such a client keeps monitoring its server, so it would dial the listener again
+// after NewSessionProvider has returned.
+func TestNewSessionProviderDisconnectsAfterFailedPing(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	// The listener closes every connection it accepts, so the ping cannot succeed.
+	var accepted atomic.Int64
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = conn.Close()
+		}
+	}()
+
+	enabled := options.EnabledOptions{
+		Auth:       true,
+		Connection: true,
+		Namespace:  true,
+		URI:        true,
+	}
+
+	toolOptions := options.New("test", "", "", "", true, enabled)
+	_, err = toolOptions.ParseArgs([]string{
+		"--uri",
+		"mongodb://" + listener.Addr().String() + "/?heartbeatFrequencyMS=500",
+		"--serverSelectionTimeout=1",
+	})
+	require.NoError(t, err)
+
+	_, err = NewSessionProvider(*toolOptions)
+	require.Error(t, err)
+	require.Positive(t, accepted.Load(), "the client dialed the listener")
+
+	// Let a connection that was dialed before the disconnect leave the accept queue, then watch
+	// for three heartbeat intervals.
+	time.Sleep(200 * time.Millisecond)
+	before := accepted.Load()
+	time.Sleep(1500 * time.Millisecond)
+
+	assert.Equal(
+		t, before, accepted.Load(),
+		"no client dials the server after NewSessionProvider returned an error",
+	)
 }
 
 func TestConfigureClientForSRV(t *testing.T) {
